@@ -4,47 +4,27 @@ import sys
 import FreeSimpleGUI as sg
 from pathlib import Path
 import json
-from typing import List, Optional, Any
+from typing import List, Optional, Any, Dict, Callable
 import traceback
-import logging # <-- 1. IMPORTADO LOGGING
-from datetime import datetime # <-- 2. IMPORTAR DATETIME
+import logging
+from datetime import datetime
 
 # --- Bloco de Segurança de Importação ---
 project_root = Path(__file__).resolve().parent.parent
 if str(project_root) not in sys.path:
     sys.path.insert(0, str(project_root))
 
-# --- 3. IMPORTAR A FUNÇÃO DE LOGGING DO NOVO ARQUIVO ---
 try:
     from app.logging_config import setup_logging
-except ImportError as e:
-    logging.error(f"FALHA CRÍTICA: app_controller não pôde importar 'setup_logging' do logging_config. {e}")
-    # Cria uma função dummy para não quebrar
-    def setup_logging(*args, **kwargs):
-        print(f"ERRO: Função setup_logging não importada. {e}")
-
-
-# --- Importações da Estrutura da Aplicação (usando 'app.') ---
-try:
     from app.config import ConfigLoader
     from app.auth import AuthManager
     from app.ui.login_window import LoginWindow
     from app.ui.menu_window import MenuWindow
     from app.ui.analyzer_window import AnalyzerWindow
-    # --- MODIFICAÇÃO: Importação do AnalyzerIndustriasWindow comentada ---
-    # from app.ui import analyzer_industrias_window
-    from app.ui.admin_window import AdminWindow
-    # --- MODIFICAÇÃO: Importação do AutomacaoWindow comentada ---
-    # from app.ui import automacao_window
     from app.ui.admin_menu_window import AdminMenuWindow
     from app.ui import sped_filter_window
-
 except ImportError as e:
-    sg.popup_error(f"Erro crítico de importação no Controlador:\n{e}\n\n"
-                   f"Verifique as dependências e a estrutura de pastas.\n"
-                   f"Python Path atual: {sys.path}",
-                   title="Erro de Importação")
-    print(f"Erro de importação no app_controller: {e}")
+    sg.popup_error(f"Erro crítico de importação no Controlador:\n{e}\n\nVerifique as dependências e a estrutura de pastas.", title="Erro de Importação")
     traceback.print_exc()
     sys.exit(1)
 
@@ -57,9 +37,10 @@ class AppController:
         self.config: ConfigLoader = config
         self.logged_in_user: str | None = None
         self.user_permissions: List[str] = []
+        self.tool_map: Dict[str, Dict[str, Any]] = {}
+
         try:
             self.authenticator: AuthManager = AuthManager(
-                # --- MODIFICAÇÃO: Corrigido de 'self.config.db_path' para 'self.config.db_usuarios_path' ---
                 self.config.db_usuarios_path,
                 self.config.admin_user
             )
@@ -68,6 +49,37 @@ class AppController:
             traceback.print_exc()
             sys.exit(1)
 
+    def _setup_tool_map(self):
+        """Configura o mapeamento de chaves de ferramentas para suas classes e permissões."""
+        if not self.logged_in_user:
+            return
+
+        self.tool_map = {
+            '-ANALISADOR-': {
+                'window': AnalyzerWindow,
+                'permissions': ['run_analysis'],
+                'args': [self.config, self.logged_in_user, self.user_permissions]
+            },
+            '-FILTRO_SPED-': {
+                'window': sped_filter_window.SpedFilterWindow,
+                'permissions': ['run_filtro_sped'],
+                'args': [self.config, self.logged_in_user]
+            },
+            '-ADMIN_MENU-': {
+                'window': AdminMenuWindow,
+                'permissions': ['manage_users', 'view_logs'],
+                'check_mode': 'any',
+                'args': [self.config, self.logged_in_user]
+            }
+        }
+
+    def _has_permission(self, required_permissions: List[str], check_mode: str = 'all') -> bool:
+        """Verifica se o usuário tem as permissões necessárias."""
+        if not required_permissions:
+            return True
+        if check_mode == 'any':
+            return any(p in self.user_permissions for p in required_permissions)
+        return all(p in self.user_permissions for p in required_permissions)
 
     def run(self) -> None:
         """Inicia o loop principal da aplicação (Login -> Menu)."""
@@ -80,97 +92,65 @@ class AppController:
                 login_win = LoginWindow(self.config, self.authenticator)
                 username, permissions = login_win.run()
 
-                logging.debug(f"DEBUG: Login bem-sucedido. Usuário: '{username}', Permissões carregadas: {permissions}")
-
                 if not username:
-                    break # Usuário fechou a janela de login
-                    
-                # --- 4. RECONFIGURA O LOGGING COM O USUÁRIO ---
-                logging.info(f"Usuário '{username}' logado. Reconfigurando logging...")
-                setup_logging(self.config.log_directory_path, self.config.log_level, username)
-                # logging.current_user = username # Esta linha pode dar erro se 'logging' não tiver 'current_user'
-                # --- FIM DA ADIÇÃO ---
+                    break  # Usuário fechou a janela de login
 
                 self.logged_in_user = username
                 self.user_permissions = permissions
+                self._setup_tool_map()
+
+                setup_logging(self.config.log_directory_path, self.config.log_level, username)
+                logging.info(f"Usuário '{username}' logado com permissões: {permissions}")
 
                 menu_win = MenuWindow(self.config, self.logged_in_user, self.user_permissions)
                 wants_to_logout = menu_win.run(self)
 
-                # --- 5. RECONFIGURA O LOGGING PARA "SYSTEM" NO LOGOUT ---
-                logging.info(f"Usuário '{username}' fazendo logout. Resetando logging para 'SYSTEM'.")
+                logging.info(f"Usuário '{username}' fazendo logout.")
                 setup_logging(self.config.log_directory_path, self.config.log_level, "SYSTEM")
-                # logging.current_user = 'SYSTEM' # Esta linha pode dar erro se 'logging' não tiver 'current_user'
-                # --- FIM DA ADIÇÃO ---
 
                 if not wants_to_logout:
-                    break # Usuário fechou o menu principal
-            
-            logging.info("Aplicação encerrada.") # Log de encerramento
-            print("Aplicação encerrada.")
-            
+                    break  # Usuário fechou o menu principal
+
+            logging.info("Aplicação encerrada.")
         except Exception as e:
             logging.critical(f"Erro inesperado no loop principal do AppController:\n{traceback.format_exc()}", exc_info=True)
-            print(f"Erro inesperado no loop principal do AppController:")
-            traceback.print_exc()
             sg.popup_error(f"Erro inesperado na aplicação:\n{e}", title="Erro Fatal")
 
     def _launch_tool(self, tool_key: str) -> None:
         """
-        Inicia a janela da ferramenta correspondente à key do botão clicado no menu.
+        Inicia a janela da ferramenta com base no mapeamento de ferramentas.
         Verifica as permissões antes de abrir a janela.
         """
-        logging.info(f"Tentando iniciar ferramenta: {tool_key}") # <- Log mais informativo
+        logging.info(f"Tentando iniciar ferramenta: {tool_key}")
 
         if not self.logged_in_user or not self.config:
             sg.popup_error("Erro de autenticação ou configuração.", title="Erro")
-            logging.error("[ERROR] _launch_tool: Usuário não logado ou config ausente.")
+            logging.error("Usuário não logado ou config ausente ao tentar iniciar ferramenta.")
             return
 
-        logging.debug(f"[DEBUG] Tentando iniciar ferramenta: {tool_key} com permissões: {self.user_permissions}")
+        tool_config = self.tool_map.get(tool_key)
 
-        try:
-            if tool_key == '-ANALISADOR-':
-                if 'run_analysis' in self.user_permissions:
-                    logging.info("[INFO] Abrindo AnalyzerWindow...")
-                    analyzer = AnalyzerWindow(self.config, self.logged_in_user, self.user_permissions)
-                    analyzer.run()
-                    logging.info("[INFO] AnalyzerWindow fechada.")
-                else:
-                    logging.warning(f"Usuário '{self.logged_in_user}' sem permissão 'run_analysis'.")
-                    sg.popup_notify("Você não tem permissão para acessar esta ferramenta.", title="Acesso Negado")
+        if not tool_config:
+            if tool_key != '-ADMIN_EMPRESAS-':  # Tratado no menu_window
+                logging.warning(f"Ferramenta '{tool_key}' não reconhecida pelo AppController.")
+                sg.popup_no_wait(f"Ferramenta '{tool_key}' não reconhecida ou em desenvolvimento.", title="Aviso")
+            return
 
-           
-            elif tool_key == '-FILTRO_SPED-':
-                if 'run_filtro_sped' in self.user_permissions:
-                    logging.info("[INFO] Abrindo SpedFilterWindow...")
-                    sped_filter = sped_filter_window.SpedFilterWindow(
-                        self.config, self.logged_in_user
-                    )
-                    sped_filter.run()
-                    logging.info("[INFO] SpedFilterWindow fechada.")
-                else:
-                    logging.warning(f"Usuário '{self.logged_in_user}' sem permissão 'run_filtro_sped'.")
-                    sg.popup_notify("Você não tem permissão para acessar esta ferramenta.", title="Acesso Negado")
+        required_permissions = tool_config.get('permissions', [])
+        check_mode = tool_config.get('check_mode', 'all')
 
-            elif tool_key == '-ADMIN_MENU-':
-                if 'manage_users' in self.user_permissions or 'view_logs' in self.user_permissions:
-                    logging.info("[INFO] Abrindo AdminMenuWindow...")
-                    admin_menu = AdminMenuWindow(self.config, self.logged_in_user)
-                    admin_menu.run()
-                    logging.info("[INFO] AdminMenuWindow fechada.")
-                else:
-                    logging.warning(f"Usuário '{self.logged_in_user}' sem permissão 'manage_users' ou 'view_logs'.")
-                    sg.popup_notify("Você não tem permissão para acessar o painel admin.", title="Acesso Negado")
+        if self._has_permission(required_permissions, check_mode):
+            try:
+                window_class = tool_config['window']
+                args = tool_config.get('args', [])
+                logging.info(f"Abrindo {window_class.__name__}...")
 
-            else:
-                if tool_key != '-ADMIN_EMPRESAS-': # -ADMIN_EMPRESAS- é tratado no menu_window
-                    logging.warning(f"Ferramenta '{tool_key}' não reconhecida pelo AppController.")
-                    sg.popup_no_wait(f"Ferramenta '{tool_key}' não reconhecida ou em desenvolvimento.",
-                                     title="Aviso", background_color=sg.theme_background_color(), text_color=sg.theme_text_color())
-
-        except Exception as e:
-            logging.critical(f"Erro CRÍTICO ao iniciar ou rodar a ferramenta {tool_key}:\n{traceback.format_exc()}", exc_info=True)
-            print(f"Erro CRÍTICO ao iniciar ou rodar a ferramenta {tool_key}:")
-            traceback.print_exc()
-            sg.popup_error(f"Ocorreu um erro CRÍTICO ao tentar abrir ou rodar a ferramenta '{tool_key}':\n\n{e}\n\nConsulte o terminal para mais detalhes.", title="Erro da Ferramenta")
+                instance = window_class(*args)
+                instance.run()
+                logging.info(f"{window_class.__name__} fechada.")
+            except Exception as e:
+                logging.critical(f"Erro CRÍTICO ao iniciar ou rodar a ferramenta {tool_key}:\n{traceback.format_exc()}", exc_info=True)
+                sg.popup_error(f"Ocorreu um erro CRÍTICO ao tentar abrir a ferramenta '{tool_key}':\n\n{e}", title="Erro da Ferramenta")
+        else:
+            logging.warning(f"Usuário '{self.logged_in_user}' sem permissão para '{tool_key}'.")
+            sg.popup_notify("Você não tem permissão para acessar esta ferramenta.", title="Acesso Negado")

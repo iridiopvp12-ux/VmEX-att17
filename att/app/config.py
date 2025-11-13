@@ -1,6 +1,7 @@
 # att/app/config.py
 
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -39,7 +40,7 @@ class ConfigLoader:
 
     @property
     def admin_user(self) -> str:
-        return self._config_data.get("SECURITY", {}).get("ADMIN_USER", "admin")
+        return os.environ.get("MEUAPPCFG_ADMIN_USER", self._config_data.get("SECURITY", {}).get("ADMIN_USER", "admin"))
 
     @property
     def tolerancia_valor(self) -> float:
